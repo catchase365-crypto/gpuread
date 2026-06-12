@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pure Local TTS (WebGPU Speed Up)</title>
+    <style>
+        body {
+            font-family: system-ui, -apple-system, sans-serif;
+            background-color: #f0f2f5;
+            padding: 20px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+        }
+        .card {
+            background: white;
+            padding: 30px;
+            border-radius: 20px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.08);
+            max-width: 550px;
+            width: 100%;
+            text-align: center;
+        }
+        .status {
+            font-size: 14px;
+            color: #333;
+            margin-bottom: 15px;
+            padding: 15px;
+            background: #eef2f7;
+            border-radius: 8px;
+            line-height: 1.5;
+            text-align: left;
+            word-break: break-all;
+        }
+        .progress-container {
+            display: none;
+            margin-bottom: 20px;
+        }
+        progress {
+            width: 100%;
+            height: 12px;
+            border-radius: 6px;
+            overflow: hidden;
+            border: none;
+        }
+        progress::-webkit-progress-bar { background-color: #e2e8f0; }
+        progress::-webkit-progress-value { background-color: #2563eb; transition: width 0.1s ease; }
+        
+        .sentence-box {
+            font-size: 22px;
+            line-height: 1.6;
+            margin: 25px 0;
+            color: #2c3e50;
+        }
+        .word {
+            display: inline-block;
+            cursor: pointer;
+            padding: 2px 6px;
+            margin: 2px;
+            border-radius: 6px;
+            transition: all 0.2s ease;
+        }
+        .word:hover { background-color: #dbeafe; color: #2563eb; }
+        .word.active { background-color: #fef08a; font-weight: bold; }
+        .word.context { background-color: #e0f2fe; }
+        
+        .btn {
+            background: #2563eb;
+            color: white;
+            border: none;
+            padding: 14px 28px;
+            font-size: 16px;
+            border-radius: 10px;
+            cursor: pointer;
+            font-weight: 600;
+            transition: background 0.2s;
+            width: 100%;
+        }
+        .btn:disabled { background: #9ca3af; cursor: not-allowed; }
+    </style>
+</head>
+<body>
+
+<div class="card">
+    <h2>本地 AI 大模型语境切片</h2>
+    
+    <div class="status" id="statusBox">环境就绪。点击下方按钮开始检测环境并加载本地语音大模型。</div>
+    
+    <div class="progress-container" id="progressWrapper">
+        <progress id="downloadProgress" value="0" max="100"></progress>
+    </div>
+    
+    <button class="btn" id="initBtn" onclick="initModel()">1. 激活并加载本地语音大模型</button>
+    
+    <div class="sentence-box" id="sentenceContainer" style="display:none;">
+        Whose broad stripes and bright stars through the perilous fight.
+    </div>
+
+    <button class="btn" id="speakAllBtn" onclick="window.speakFull()" style="display:none; margin-top: 15px; background:#10b981;">朗读整句</button>
+</div>
+
+<script type="module">
+    import { KokoroTTS } from "https://esm.sh/kokoro-js";
+
+    let tts = null;
+    const statusBox = document.getElementById('statusBox');
+    const initBtn = document.getElementById('initBtn');
+    const progressWrapper = document.getElementById('progressWrapper');
+    const downloadProgress = document.getElementById('downloadProgress');
+    const sentenceContainer = document.getElementById('sentenceContainer');
+    const speakAllBtn = document.getElementById('speakAllBtn');
+    
+    const originalText = sentenceContainer.innerText.trim();
+    const wordsArray = originalText.split(/\s+/);
+
+    window.initModel = async function() {
+        initBtn.disabled = true;
+        
+        // 自动体检：检查浏览器是否开放了 WebGPU
+        const hasWebGPU = !!navigator.gpu;
+        const selectedDevice = hasWebGPU ? "webgpu" : "wasm";
+        const selectedDtype = hasWebGPU ? "fp16" : "q8";
+
+        statusBox.innerHTML = `🕵️‍♂️ <b>环境检测报告</b>：<br>
+        ${hasWebGPU ? "🚀 <b>成功识别到 WebGPU！</b>将开启显卡硬件加速（秒开模式）。" : "⚠️ <b>未检测到 WebGPU。</b>将降级使用 CPU 慢速模式（若已改 flags，请确保用 127.0.0.1 域名打开）。"}<br><br>
+        正在连接服务器准备文件...`;
+        
+        progressWrapper.style.display = 'block';
+        
+        try {
+            // 从大模型社区拉取对应的量化模型
+            tts = await KokoroTTS.from_pretrained("onnx-community/Kokoro-82M-ONNX", {
+                dtype: selectedDtype,      
+                device: selectedDevice, 
+                progress_callback: (data) => {
+                    if (data.status === 'progress') {
+                        const pct = Math.round(data.progress);
+                        statusBox.innerHTML = `⚡ <b>正在加载本地模型组件</b> [运行模式: ${selectedDevice.toUpperCase()}]：<br>
+                        <small style="color:#666">${data.file}</small><br>
+                        <b>当前组件进度：${pct}%</b>`;
+                        downloadProgress.value = data.progress;
+                    } else if (data.status === 'ready') {
+                        statusBox.innerHTML = `🚀 文件就绪，正在激活本地神经网络...`;
+                    }
+                }
+            });
+            
+            progressWrapper.style.display = 'none';
+            statusBox.innerHTML = `🎉 <b>本地大模型加载成功！</b><br>
+            当前运行状态：${hasWebGPU ? "🟢 WebGPU 显卡硬件加速（毫秒级出声）" : "🟡 CPU Wasm 计算（慢速模式）"}`;
+            initBtn.style.display = 'none';
+            
+            // 解析并渲染可点击单词
+            sentenceContainer.innerHTML = wordsArray.map((word, index) => {
+                return `<span class="word" id="word-${index}" onclick="window.speakContext(${index})">${word}</span>`;
+            }).join(' ');
+            
+            sentenceContainer.style.display = 'block';
+            speakAllBtn.style.display = 'block';
+            
+        } catch (error) {
+            progressWrapper.style.display = 'none';
+            statusBox.innerHTML = "❌ 载入失败，原因：" + error.message;
+            initBtn.disabled = false;
+        }
+    };
+
+    // 大模型实时推理发音核心
+    async function generateAndPlay(text) {
+        if (!tts) return;
+        const currentStatus = statusBox.innerHTML;
+        statusBox.innerHTML = "🧠 本地大模型正在实时推理语音...";
+        
+        try {
+            // 使用 af_sky 美音女声
+            const audio = await tts.generate(text, { voice: "af_sky" });
+            const blob = audio.toBlob();
+            const url = URL.createObjectURL(blob);
+            const player = new Audio(url);
+            player.play();
+            statusBox.innerHTML = `🔊 正在播放：<br><i>"${text}"</i>`;
+        } catch (e) {
+            statusBox.innerHTML = "❌ 本地生成失败：" + e.message;
+        }
+    }
+
+    // 按钮动作：整句
+    window.speakFull = function() {
+        document.querySelectorAll('.word').forEach(el => el.className = 'word');
+        generateAndPlay(originalText);
+    };
+
+    // 按钮动作：扣字语境截断
+    window.speakContext = function(targetIndex) {
+        document.querySelectorAll('.word').forEach((el, idx) => {
+            el.className = 'word';
+            if (idx === targetIndex) { el.classList.add('active'); }
+            else if (idx < targetIndex) { el.classList.add('context'); }
+        });
+
+        // 切片
+        let slicedWords = wordsArray.slice(0, targetIndex + 1);
+        let lastIdx = slicedWords.length - 1;
+        // 去掉末尾的句号，强行塞入逗号欺骗大模型
+        slicedWords[lastIdx] = slicedWords[lastIdx].replace(/[.!?。！？]/g, "");
+        let textToSpeak = slicedWords.join(' ') + ",";
+
+        generateAndPlay(textToSpeak);
+    };
+</script>
+</body>
+</html>
